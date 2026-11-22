@@ -63,7 +63,10 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    pids_limit: 512
+    # issue #1：Playwright MCP 实例随会话累积不释放（每个约 7 个线程），叠加每会话一棵
+    # Chromium 进程树（50–120 个线程），512 会在一两天内被打满，之后连 bash 都 spawn 不出来。
+    # 这里只争取余量，真正的回收靠宿主 cron 定期跑 scripts/pids-guard.sh。
+    pids_limit: 2048
     restart: unless-stopped
     healthcheck:
       test:

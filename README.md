@@ -66,6 +66,25 @@ sudo docker compose logs --no-color deepseek-harness
 
 Web 侧无 TLS，仅 DSH 自身 token/cookie 校验，只允许可信局域网访问，禁止公网转发。反代方式要注意保留 `Upgrade`/`Connection` 头，否则 noVNC 的 `/websockify` 连不上。模型和密钥应在 Web 设置页填写，不要写入 `.env`。
 
+## 进程数守护（pids）
+
+DSH 给每个会话拉起一个 Playwright MCP server（`@playwright/mcp/cli.js`，约 7 个线程），会话结束后不保证退出；再叠加每会话一棵 Chromium 进程树（50–120 个线程），长时间运行会把容器 cgroup 的 `pids.max` 打满。打满之后 `mcp__playwright-mcp__*` 全部失效，连 `bash` 都 `spawn EAGAIN`。
+
+`compose.yaml` 的 `pids_limit` 已提到 2048 争取余量，真正的回收交给宿主 cron 每 5 分钟跑一次：
+
+```bash
+*/5 * * * * /bin/sh /path/to/dsh-docker/scripts/pids-guard.sh >> /var/log/dsh-pids-guard.log 2>&1
+```
+
+- `scripts/pids-guard.sh`（宿主机执行）：读容器内 `pids.current` / `pids.max`，跑一次回收；占用达到 `DSH_PIDS_ALERT_PCT`（默认 80%）时用 Gotify 告警，一小时内同一水位只推一次。
+- `scripts/reap-playwright-mcp.mjs`（容器内执行，由上一个脚本通过 stdin 传给容器里的 `node`，不进镜像）：只回收同时满足三个条件的实例——命令行是 `@playwright/mcp/cli.js`、没有任何 Chromium 后代进程、存活超过 `DSH_MCP_REAP_MIN_AGE`（默认 86400 秒，即 24 小时）；另外回收父进程已消失的孤儿 Chromium 主进程，排除 VNC 桌面用的 `/home/node/.dsh/chrome-profile`。
+
+只打印回收计划、不发信号（排查用）：
+
+```bash
+sudo docker exec -i dsh node --input-type=module - < scripts/reap-playwright-mcp.mjs
+```
+
 ## 停止与备份
 
 ```bash
